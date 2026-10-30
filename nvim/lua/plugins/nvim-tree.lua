@@ -1,31 +1,29 @@
 return {
-  "nvim-tree/nvim-tree.lua",
+    "nvim-tree/nvim-tree.lua",
+    dependencies = {
+        "nvim-tree/nvim-web-devicons",
+    },
+    config = function()
+        require("nvim-tree").setup({
+            view = {
+                width = 30,
+            },
 
-  dependencies = {
-    "nvim-tree/nvim-web-devicons",
-  },
+            renderer = {
+                group_empty = true,
+            },
 
-  config = function()
-    require("nvim-tree").setup({
-      view = {
-        width = 35,
-      },
+            filters = {
+                dotfiles = false,
+            },
 
-      renderer = {
-        group_empty = true,
-      },
+            update_focused_file = {
+                enable = true,
+            },
 
-      filters = {
-        dotfiles = false,
-      },
-
-      update_focused_file = {
-        enable = true,
-      },
-
-      git = {
-        enable = true,
-      },
-    })
-  end,
+            git = {
+                enable = true,
+            },
+        })
+    end,
 }

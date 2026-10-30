@@ -1,46 +1,111 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-set -e
+set -Eeuo pipefail
 
-DOTFILES_DIR="$HOME/dotfiles"
+# Resolve the repository from this script so it can be run from any directory.
+DOTFILES_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
 OPT_DIR="$HOME/.local/opt"
 
-echo "Setting up dotfiles..."
+echo "Setting up dotfiles from $DOTFILES_DIR..."
 
-# =========================================================
-# DIRECTORIES
-# =========================================================
+mkdir -p "$HOME/.config" "$BIN_DIR" "$OPT_DIR"
 
-mkdir -p "$HOME/.nano/backups"
-mkdir -p "$HOME/.tmux/plugins"
-mkdir -p "$HOME/.config"
-mkdir -p "$BIN_DIR"
-mkdir -p "$OPT_DIR"
-
-# =========================================================
-# HELPER FUNCTION (safe symlink)
-# =========================================================
-
+# Replace an existing link or file with the repository-managed configuration.
 link() {
-  SRC="$1"
-  DEST="$2"
+  local source="$1"
+  local destination="$2"
 
-  if [ -e "$DEST" ] || [ -L "$DEST" ]; then
-    rm -rf "$DEST"
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    rm -rf -- "$destination"
   fi
 
-  ln -s "$SRC" "$DEST"
+  ln -s -- "$source" "$destination"
 }
 
-# =========================================================
-# NEOVIM (prebuilt binary, no sudo required)
-# =========================================================
+detect_distribution() {
+  if [[ ! -r /etc/os-release ]]; then
+    echo "Cannot detect the Linux distribution (/etc/os-release is missing)." >&2
+    return 1
+  fi
+
+  # shellcheck disable=SC1091
+  source /etc/os-release
+  case "${ID:-}" in
+    fedora) PACKAGE_MANAGER="dnf" ;;
+    debian|ubuntu|linuxmint) PACKAGE_MANAGER="apt-get" ;;
+    *)
+      echo "Unsupported distribution: ${ID:-unknown}. Supported: Fedora, Debian, Ubuntu, and Linux Mint." >&2
+      return 1
+      ;;
+  esac
+}
+
+install_system_packages() {
+  detect_distribution
+
+  local -a packages=()
+  case "$PACKAGE_MANAGER" in
+    dnf)
+      packages=(
+        zsh git curl tar gzip unzip
+        gcc gcc-c++ make pkgconf-pkg-config
+        ripgrep fd-find fzf tree-sitter-cli
+        python3 python3-pip python3-flake8 nodejs npm wl-clipboard
+      )
+      if dnf list --available ghostty >/dev/null 2>&1; then
+        packages+=(ghostty)
+      else
+        echo "Ghostty is not available in the configured Fedora repositories; skipping its package."
+      fi
+      ;;
+    apt-get)
+      packages=(
+        zsh git curl tar gzip unzip
+        build-essential pkg-config
+        ripgrep fd-find fzf
+        python3 python3-pip flake8 nodejs npm wl-clipboard
+      )
+      if apt-cache show ghostty >/dev/null 2>&1; then
+        packages+=(ghostty)
+      else
+        echo "Ghostty is not available in the configured Debian repositories; skipping its package."
+      fi
+      ;;
+  esac
+
+  local -a missing=()
+  local package
+  for package in "${packages[@]}"; do
+    case "$PACKAGE_MANAGER" in
+      dnf)
+        rpm -q "$package" >/dev/null 2>&1 || missing+=("$package")
+        ;;
+      apt-get)
+        dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "install ok installed" || missing+=("$package")
+        ;;
+    esac
+  done
+
+  if ((${#missing[@]} == 0)); then
+    echo "System prerequisites are already installed."
+    return
+  fi
+
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "Missing system packages: ${missing[*]}" >&2
+    echo "sudo is required to install them automatically." >&2
+    return 1
+  fi
+
+  echo "Installing system prerequisites: ${missing[*]}"
+  sudo "$PACKAGE_MANAGER" install -y "${missing[@]}"
+}
 
 install_neovim() {
   local install_dir="$OPT_DIR/nvim"
 
-  if [ -L "$BIN_DIR/nvim" ] && [ -e "$install_dir/bin/nvim" ]; then
+  if [[ -L "$BIN_DIR/nvim" && -x "$install_dir/bin/nvim" ]]; then
     echo "Neovim already installed by this script, skipping."
     return
   fi
@@ -51,58 +116,40 @@ install_neovim() {
     x86_64) asset="nvim-linux-x86_64.tar.gz" ;;
     aarch64|arm64) asset="nvim-linux-arm64.tar.gz" ;;
     *)
-      echo "Unsupported architecture ($arch) for prebuilt Neovim, skipping."
-      return
+      echo "Unsupported architecture ($arch) for prebuilt Neovim." >&2
+      return 1
       ;;
   esac
 
   echo "Installing Neovim (latest stable, $arch)..."
   local tmp_tar
   tmp_tar="$(mktemp)"
+  trap 'rm -f -- "$tmp_tar"' RETURN
   curl -fL "https://github.com/neovim/neovim/releases/latest/download/$asset" -o "$tmp_tar"
 
-  rm -rf "$install_dir"
+  rm -rf -- "$install_dir"
   mkdir -p "$install_dir"
   tar -xzf "$tmp_tar" -C "$install_dir" --strip-components=1
-  rm -f "$tmp_tar"
-
-  ln -sf "$install_dir/bin/nvim" "$BIN_DIR/nvim"
-  echo "Neovim installed to $install_dir (symlinked at $BIN_DIR/nvim)"
+  ln -sfn -- "$install_dir/bin/nvim" "$BIN_DIR/nvim"
+  echo "Neovim installed to $install_dir (symlinked at $BIN_DIR/nvim)."
 }
 
-# =========================================================
-# OH-MY-ZSH (installed without sudo, keeps existing .zshrc)
-# =========================================================
-
 install_oh_my_zsh() {
-  if [ -d "$HOME/.oh-my-zsh" ]; then
-    echo "oh-my-zsh already installed, skipping."
+  if [[ -d "$HOME/.oh-my-zsh" ]]; then
+    echo "Oh My Zsh already installed, skipping."
     return
   fi
 
-  if ! command -v zsh >/dev/null 2>&1; then
-    echo "zsh is not installed and this script cannot install it without sudo."
-    echo "Ask an admin to install zsh, or install it yourself where you have privileges."
-    return
-  fi
-
-  echo "Installing oh-my-zsh..."
-  # RUNZSH=no  -> don't launch zsh at the end of the installer
-  # CHSH=no    -> don't try to change the default shell (needs privileges we may not have)
-  # KEEP_ZSHRC=yes -> never let the installer touch/overwrite an existing .zshrc
+  echo "Installing Oh My Zsh..."
   RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c \
     "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
 }
-
-# =========================================================
-# POWERLEVEL10K
-# =========================================================
 
 install_powerlevel10k() {
   local zsh_custom="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}"
   local p10k_dir="$zsh_custom/themes/powerlevel10k"
 
-  if [ -d "$p10k_dir" ]; then
+  if [[ -d "$p10k_dir" ]]; then
     echo "Powerlevel10k already installed, skipping."
     return
   fi
@@ -110,13 +157,6 @@ install_powerlevel10k() {
   echo "Installing Powerlevel10k..."
   git clone --depth=1 https://github.com/romkatv/powerlevel10k.git "$p10k_dir"
 }
-
-# =========================================================
-# NERD FONT (MesloLGS NF, recommended by Powerlevel10k)
-# Installed to a user-local font dir, no sudo required.
-# You still need to manually select this font in your
-# terminal emulator's preferences on each machine.
-# =========================================================
 
 install_nerd_font() {
   local font_dir="$HOME/.local/share/fonts"
@@ -139,53 +179,26 @@ install_nerd_font() {
   fi
 }
 
-# =========================================================
-# RUN INSTALLERS
-# =========================================================
-
+install_system_packages
 install_neovim
 install_oh_my_zsh
 install_powerlevel10k
 install_nerd_font
 
-# =========================================================
-# CORE SYMLINKS
-# =========================================================
-
-echo "Linking zsh..."
+echo "Linking shell and editor configuration..."
 link "$DOTFILES_DIR/.zshrc" "$HOME/.zshrc"
-
-echo "Linking tmux..."
-link "$DOTFILES_DIR/.tmux.conf" "$HOME/.tmux.conf"
-
-echo "Linking nanorc..."
-link "$DOTFILES_DIR/.nanorc" "$HOME/.nanorc"
-
-echo "Linking neovim..."
 link "$DOTFILES_DIR/nvim" "$HOME/.config/nvim"
-
-
-echo "Linking p10k config..."
 link "$DOTFILES_DIR/.p10k.zsh" "$HOME/.p10k.zsh"
 
-# =========================================================
-# TPM (Tmux Plugin Manager)
-# =========================================================
-
-if [ ! -d "$HOME/.tmux/plugins/tpm" ]; then
-  echo "Installing TPM..."
-  git clone https://github.com/tmux-plugins/tpm \
-    "$HOME/.tmux/plugins/tpm"
+if command -v ghostty >/dev/null 2>&1 || [[ -d "$HOME/.config/ghostty" ]]; then
+  echo "Linking Ghostty configuration..."
+  link "$DOTFILES_DIR/ghostty" "$HOME/.config/ghostty"
 else
-  echo "TPM already installed"
+  echo "Ghostty is not installed; leaving its configuration unlinked."
 fi
 
 echo "Dotfiles setup complete."
 echo
 echo "Reminders:"
-echo "  - Make sure your .zshrc (in $DOTFILES_DIR) has:"
-echo "      export PATH=\"$BIN_DIR:\$PATH\""
-echo "    so the Neovim installed by this script is the one that runs."
-echo "  - Your .zshrc also needs: ZSH_THEME=\"powerlevel10k/powerlevel10k\""
-echo "  - Set your terminal emulator's font to 'MesloLGS NF' to see Powerlevel10k icons correctly."
-echo "  - If zsh isn't your default shell yet and you have no sudo, run 'zsh' manually or ask an admin to run chsh for you."
+echo "  - Set your terminal font to 'MesloLGS NF' for Powerlevel10k icons."
+echo "  - If zsh is not your default shell, run 'chsh -s \"$(command -v zsh)\"' when permitted."

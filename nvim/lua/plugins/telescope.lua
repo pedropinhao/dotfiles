@@ -1,20 +1,27 @@
 return {
-  "nvim-telescope/telescope.nvim",
+    "nvim-telescope/telescope.nvim",
+    dependencies = {
+        "nvim-lua/plenary.nvim",
+        "nvim-telescope/telescope-ui-select.nvim",
+    },
 
-  dependencies = {
-    "nvim-lua/plenary.nvim",
-  },
+    config = function()
+        local telescope = require("telescope")
 
-  config = function()
-    local telescope = require("telescope")
+        telescope.setup({
+            defaults = {
+                layout_strategy = "horizontal",
+                sorting_strategy = "ascending",
+                prompt_prefix = "❯ ",
+                selection_caret = "➜ ",
+            },
 
-    telescope.setup({
-    defaults = {
-    layout_strategy = "horizontal",
-    sorting_strategy = "ascending",
-    prompt_prefix = "❯ ",
-    selection_caret = "➜ ",
-   },
-  })
-  end,
+            extensions = {
+                ["ui-select"] = {
+                    require("telescope.themes").get_dropdown(),
+                },
+            },
+        })
+        telescope.load_extension("ui-select")
+    end,
 }

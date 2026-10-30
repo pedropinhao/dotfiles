@@ -1,0 +1,4 @@
+# Main Ghostty entrypoint; keep feature-specific settings in conf/.
+config-file = conf/appearance.ghostty
+config-file = conf/keybinds.ghostty
+config-file = conf/behavior.ghostty

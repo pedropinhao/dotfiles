@@ -1,0 +1,4 @@
+# Theme, font, and text rendering.
+theme = GitHub Dark Dimmed
+font-family = "MesloLGS NF"
+font-size = 12
