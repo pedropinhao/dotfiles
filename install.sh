@@ -9,6 +9,8 @@ OPT_DIR="$HOME/.local/opt"
 IS_42=0
 SGOINFRE_DIR=""
 GOINFRE_DIR=""
+TREE_SITTER_MIN_VERSION="0.26.1"
+TREE_SITTER_APT_PACKAGE_OK=0
 
 echo "Setting up dotfiles from $DOTFILES_DIR..."
 
@@ -72,6 +74,13 @@ detect_distribution() {
   esac
 }
 
+apt_tree_sitter_candidate_is_recent() {
+  local candidate
+  candidate="$(apt-cache policy tree-sitter-cli 2>/dev/null | sed -n 's/^[[:space:]]*Candidate: //p')"
+  [[ -n "$candidate" && "$candidate" != "(none)" ]] &&
+    dpkg --compare-versions "$candidate" ge "$TREE_SITTER_MIN_VERSION"
+}
+
 install_system_packages() {
   if ((IS_42)); then
     echo "Skipping system package installation on a 42 machine (no sudo used)."
@@ -102,6 +111,12 @@ install_system_packages() {
         ripgrep fd-find fzf
         python3 python3-pip flake8 nodejs npm wl-clipboard
       )
+      if apt_tree_sitter_candidate_is_recent; then
+        packages+=(tree-sitter-cli)
+        TREE_SITTER_APT_PACKAGE_OK=1
+      else
+        echo "The apt tree-sitter-cli candidate is older than $TREE_SITTER_MIN_VERSION or unavailable; using a user-local fallback."
+      fi
       if apt-cache show ghostty >/dev/null 2>&1; then
         packages+=(ghostty)
       else
@@ -111,14 +126,22 @@ install_system_packages() {
   esac
 
   local -a missing=()
-  local package
+  local package installed_version
   for package in "${packages[@]}"; do
     case "$PACKAGE_MANAGER" in
       dnf)
         rpm -q "$package" >/dev/null 2>&1 || missing+=("$package")
         ;;
       apt-get)
-        dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "install ok installed" || missing+=("$package")
+        if [[ "$package" == "tree-sitter-cli" ]]; then
+          installed_version="$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)"
+          if [[ -z "$installed_version" ]] ||
+            ! dpkg --compare-versions "$installed_version" ge "$TREE_SITTER_MIN_VERSION"; then
+            missing+=("$package")
+          fi
+        else
+          dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "install ok installed" || missing+=("$package")
+        fi
         ;;
     esac
   done
@@ -254,14 +277,16 @@ install_neovim_42() {
 }
 
 install_kitty_42() {
-  if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
-    echo "Skipping Kitty: no X11 or Wayland display is available in this session."
-    return
-  fi
-
   local install_dir="$SGOINFRE_DIR/kitty"
-  local kitty_binary="$install_dir/kitty.app/bin/kitty"
+  local kitty_app="$install_dir/kitty.app"
+  local kitty_binary="$kitty_app/bin/kitty"
+  local kitten_binary="$kitty_app/bin/kitten"
   if [[ ! -x "$kitty_binary" ]]; then
+    if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
+      echo "Skipping Kitty installation: no X11 or Wayland display is available in this session."
+      return
+    fi
+
     echo "Installing Kitty with its official binary installer (about 45 MB download; extracted size varies)."
     echo "Free space before download:"
     df -h "$SGOINFRE_DIR"
@@ -275,7 +300,171 @@ install_kitty_42() {
     echo "Kitty installer completed without creating $kitty_binary." >&2
     return 1
   fi
+  if [[ ! -x "$kitten_binary" ]]; then
+    echo "Kitty installation is missing its bundled kitten executable: $kitten_binary" >&2
+    return 1
+  fi
+
   ln -sfn -- "$kitty_binary" "$BIN_DIR/kitty"
+  ln -sfn -- "$kitten_binary" "$BIN_DIR/kitten"
+
+  local applications_dir="$HOME/.local/share/applications"
+  local desktop_source="$kitty_app/share/applications/kitty.desktop"
+  local desktop_target="$applications_dir/kitty.desktop"
+  local icon="$kitty_app/share/icons/hicolor/256x256/apps/kitty.png"
+  if [[ ! -f "$desktop_source" || ! -f "$icon" ]]; then
+    echo "Kitty installation is missing its desktop entry or icon under $kitty_app." >&2
+    return 1
+  fi
+  mkdir -p "$applications_dir"
+  sed \
+    -e "s|^TryExec=kitty$|TryExec=$kitty_binary|" \
+    -e "s|^Exec=kitty$|Exec=$kitty_binary|" \
+    -e "s|^Icon=kitty$|Icon=$icon|" \
+    "$desktop_source" > "$desktop_target"
+  echo "Linked kitty and kitten in $BIN_DIR and installed the Kitty desktop entry."
+}
+
+tree_sitter_cli_version() {
+  local output
+  if ! output="$("$1" --version 2>&1)"; then
+    echo "tree-sitter --version failed: $output" >&2
+    return 1
+  fi
+
+  if [[ "$output" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  else
+    echo "Could not read a version number from tree-sitter output: $output" >&2
+    return 1
+  fi
+}
+
+install_tree_sitter_cli_fallback() {
+  local npm_prefix="$1"
+  local cargo_root="$2"
+  local candidate
+
+  if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+    echo "Trying npm to install tree-sitter-cli under $npm_prefix..."
+    if npm install -g tree-sitter-cli --prefix "$npm_prefix"; then
+      candidate="$npm_prefix/bin/tree-sitter"
+      if [[ -x "$candidate" ]] && tree_sitter_cli_version "$candidate" >/dev/null; then
+        ln -sfn -- "$candidate" "$BIN_DIR/tree-sitter"
+        return 0
+      fi
+      echo "The npm-installed tree-sitter-cli could not run; trying cargo." >&2
+    else
+      echo "npm could not install tree-sitter-cli; trying cargo." >&2
+    fi
+  else
+    echo "Node.js/npm is unavailable; skipping the npm tree-sitter-cli fallback." >&2
+  fi
+
+  if command -v cargo >/dev/null 2>&1; then
+    echo "Trying cargo to install tree-sitter-cli under $cargo_root..."
+    mkdir -p "$cargo_root"
+    if ((IS_42)); then
+      if CARGO_HOME="$cargo_root" cargo install --root "$cargo_root" tree-sitter-cli; then
+        candidate="$cargo_root/bin/tree-sitter"
+      else
+        candidate=""
+      fi
+    elif cargo install --root "$cargo_root" tree-sitter-cli; then
+      candidate="$cargo_root/bin/tree-sitter"
+    else
+      candidate=""
+    fi
+
+    if [[ -n "$candidate" && -x "$candidate" ]] &&
+      tree_sitter_cli_version "$candidate" >/dev/null; then
+      ln -sfn -- "$candidate" "$BIN_DIR/tree-sitter"
+      return 0
+    fi
+    echo "The cargo-installed tree-sitter-cli could not be installed or run." >&2
+  else
+    echo "Cargo is unavailable; skipping the cargo tree-sitter-cli fallback." >&2
+  fi
+
+  echo "WARNING: tree-sitter-cli could not be installed with npm or cargo; continuing setup." >&2
+  return 0
+}
+
+install_tree_sitter_cli_42() {
+  local install_dir="$SGOINFRE_DIR/tree-sitter"
+  local binary="$install_dir/tree-sitter"
+  local asset="tree-sitter-linux-x64.gz"
+  local release_info tmp_gz http_status
+  local asset_available=0
+
+  mkdir -p "$install_dir"
+  if [[ -x "$binary" ]] && tree_sitter_cli_version "$binary" >/dev/null; then
+    echo "tree-sitter-cli already installed and runnable; skipping download."
+    ln -sfn -- "$binary" "$BIN_DIR/tree-sitter"
+    return
+  fi
+
+  release_info="$(mktemp)"
+  if curl -fsSL -o "$release_info" https://api.github.com/repos/tree-sitter/tree-sitter/releases/latest; then
+    if grep -Fq "\"name\": \"$asset\"" "$release_info"; then
+      asset_available=1
+    else
+      echo "The latest tree-sitter release does not list '$asset'; its asset name may have changed." >&2
+    fi
+  else
+    echo "Could not check the latest tree-sitter release assets; trying the expected asset URL."
+    asset_available=1
+  fi
+  rm -f -- "$release_info"
+
+  if ((asset_available)); then
+    tmp_gz="$(mktemp)"
+    local url="https://github.com/tree-sitter/tree-sitter/releases/latest/download/$asset"
+    if http_status="$(curl -sSL -o "$tmp_gz" -w '%{http_code}' "$url")"; then
+      if [[ "$http_status" == "404" ]]; then
+        echo "GitHub returned 404 for '$asset'; the release asset name probably changed." >&2
+      elif [[ "$http_status" != "200" ]]; then
+        echo "Could not download '$asset' (HTTP $http_status)." >&2
+      else
+        rm -f -- "$binary"
+        if gzip -dc "$tmp_gz" > "$binary" && chmod +x "$binary"; then
+          if tree_sitter_cli_version "$binary" >/dev/null; then
+            ln -sfn -- "$binary" "$BIN_DIR/tree-sitter"
+            rm -f -- "$tmp_gz"
+            return
+          fi
+          echo "The official tree-sitter binary could not run; trying npm/cargo fallback." >&2
+        else
+          echo "Could not decompress or make the official tree-sitter binary executable." >&2
+        fi
+      fi
+    else
+      echo "Could not download '$asset'; trying npm/cargo fallback." >&2
+    fi
+    rm -f -- "$tmp_gz"
+  fi
+
+  install_tree_sitter_cli_fallback "$SGOINFRE_DIR/npm" "$SGOINFRE_DIR/cargo"
+}
+
+install_tree_sitter_cli_personal() {
+  if [[ "$PACKAGE_MANAGER" != "apt-get" ]]; then
+    return
+  fi
+
+  local version
+  if command -v tree-sitter >/dev/null 2>&1 &&
+    version="$(tree_sitter_cli_version "$(command -v tree-sitter)")" &&
+    dpkg --compare-versions "$version" ge "$TREE_SITTER_MIN_VERSION"; then
+    return
+  fi
+
+  if ((TREE_SITTER_APT_PACKAGE_OK)); then
+    echo "The installed tree-sitter-cli is not runnable or is older than $TREE_SITTER_MIN_VERSION; using a user-local fallback."
+  else
+    echo "The apt tree-sitter-cli package is not recent enough; using a user-local fallback."
+  fi
+  install_tree_sitter_cli_fallback "$HOME/.local" "$HOME/.cargo"
 }
 
 install_oh_my_zsh() {
@@ -331,6 +520,9 @@ fi
 install_neovim
 if ((IS_42)); then
   install_kitty_42
+  install_tree_sitter_cli_42
+else
+  install_tree_sitter_cli_personal
 fi
 install_oh_my_zsh
 install_powerlevel10k
@@ -362,6 +554,14 @@ if command -v kitty >/dev/null 2>&1 || [[ -x "$BIN_DIR/kitty" || -d "$HOME/.conf
   link "$DOTFILES_DIR/kitty" "$HOME/.config/kitty"
 else
   echo "Kitty is not installed; leaving its configuration unlinked."
+fi
+
+if command -v tree-sitter >/dev/null 2>&1; then
+  if ! tree-sitter --version; then
+    echo "WARNING: tree-sitter is in PATH but could not run." >&2
+  fi
+else
+  echo "WARNING: tree-sitter-cli is not found in PATH." >&2
 fi
 
 echo "Dotfiles setup complete."
