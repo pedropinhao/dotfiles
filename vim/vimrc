@@ -1,0 +1,3 @@
+source ~/dotfiles/vim/config/keymaps.vim
+source ~/dotfiles/vim/config/options.vim
+source ~/dotfiles/vim/config/plugins.vim

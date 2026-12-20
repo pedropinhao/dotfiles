@@ -17,4 +17,6 @@ keymap("n", "<leader>D", function()
     builtin.diagnostics(require("telescope.themes").get_dropdown({ bufnr = 0 }))
 end, { desc = "File diagnostics" })
 
-keymap("n", "<leader>os", "<cmd>OverseerRun<cr>", { desc = "Run task" })
+keymap("n", "<leader>os", "<cmd>OverseerRun<CR>", { desc = "Run task" })
+
+keymap("n", "<ESC>", "<cmd>nohlsearch<CR>", { desc = "Clear search highlight" })

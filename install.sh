@@ -6,10 +6,41 @@ set -Eeuo pipefail
 DOTFILES_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
 OPT_DIR="$HOME/.local/opt"
+IS_42=0
+SGOINFRE_DIR=""
+GOINFRE_DIR=""
 
 echo "Setting up dotfiles from $DOTFILES_DIR..."
 
 mkdir -p "$HOME/.config" "$BIN_DIR" "$OPT_DIR"
+
+detect_environment() {
+  if [[ ! -d /sgoinfre ]]; then
+    return
+  fi
+
+  IS_42=1
+  local path
+  while IFS= read -r path; do
+    if [[ "${path##*/}" == "$USER" && -d "$path" ]]; then
+      SGOINFRE_DIR="$path"
+      break
+    fi
+  done < <(ls -d /sgoinfre/* 2>/dev/null || true)
+
+  if [[ -z "$SGOINFRE_DIR" ]]; then
+    echo "42 machine detected, but no /sgoinfre directory for $USER was found." >&2
+    return 1
+  fi
+
+  GOINFRE_DIR="/goinfre/$USER"
+  if [[ ! -d "$GOINFRE_DIR" ]]; then
+    echo "42 machine detected, but $GOINFRE_DIR does not exist." >&2
+    return 1
+  fi
+
+  echo "42 machine detected; verified shared storage: $SGOINFRE_DIR"
+}
 
 # Replace an existing link or file with the repository-managed configuration.
 link() {
@@ -42,6 +73,11 @@ detect_distribution() {
 }
 
 install_system_packages() {
+  if ((IS_42)); then
+    echo "Skipping system package installation on a 42 machine (no sudo used)."
+    return
+  fi
+
   detect_distribution
 
   local -a packages=()
@@ -103,6 +139,11 @@ install_system_packages() {
 }
 
 install_neovim() {
+  if ((IS_42)); then
+    install_neovim_42
+    return
+  fi
+
   local install_dir="$OPT_DIR/nvim"
 
   if [[ -L "$BIN_DIR/nvim" && -x "$install_dir/bin/nvim" ]]; then
@@ -124,7 +165,7 @@ install_neovim() {
   echo "Installing Neovim (latest stable, $arch)..."
   local tmp_tar
   tmp_tar="$(mktemp)"
-  trap 'rm -f -- "$tmp_tar"' RETURN
+  trap 'rm -f -- "$tmp_tar"; trap - RETURN' RETURN
   curl -fL "https://github.com/neovim/neovim/releases/latest/download/$asset" -o "$tmp_tar"
 
   rm -rf -- "$install_dir"
@@ -132,6 +173,109 @@ install_neovim() {
   tar -xzf "$tmp_tar" -C "$install_dir" --strip-components=1
   ln -sfn -- "$install_dir/bin/nvim" "$BIN_DIR/nvim"
   echo "Neovim installed to $install_dir (symlinked at $BIN_DIR/nvim)."
+}
+
+install_vim_42() {
+  local install_dir="$SGOINFRE_DIR/vim"
+  local source_dir="$GOINFRE_DIR/src/vim"
+  local vim_binary="$install_dir/bin/vim"
+
+  if [[ -x "$vim_binary" ]] && compgen -G "$install_dir/share/vim/*/defaults.vim" >/dev/null; then
+    echo "42 Vim already installed, skipping build."
+  else
+    echo "Building Vim with X11 clipboard support (about 100-300 MB installed; allow roughly 1 GB for local source/build files)."
+    echo "Free space before download/build:"
+    df -h "$GOINFRE_DIR" "$SGOINFRE_DIR"
+    mkdir -p "$GOINFRE_DIR/src"
+    rm -rf -- "$source_dir"
+    git clone --depth 1 https://github.com/vim/vim.git "$source_dir"
+    (
+      cd -- "$source_dir"
+      if ! ./configure --prefix="$install_dir" --with-features=huge --enable-multibyte --with-x --disable-gui >configure.log 2>&1; then
+        local missing_header
+        missing_header="$(grep -Eho 'fatal error: [^:]+: No such file or directory' configure.log config.log 2>/dev/null | head -n 1 | sed -E 's/fatal error: ([^:]+): No such file or directory/\1/' || true)"
+        if [[ -z "$missing_header" ]]; then
+          missing_header="$(grep -Eo 'checking for [^[:space:]]+\.h\.\.\. no' configure.log | tail -n 1 | sed -E 's/checking for (.*)\.\.\. no/\1/' || true)"
+        fi
+        if [[ -n "$missing_header" ]]; then
+          echo "Vim configure failed because header '$missing_header' is missing; packages will not be installed." >&2
+        else
+          echo "Vim configure failed; packages will not be installed. Configure output:" >&2
+          tail -n 30 configure.log >&2
+        fi
+        return 1
+      fi
+      make -j"$(nproc)"
+      rm -rf -- "$install_dir"
+      make install
+    )
+    rm -rf -- "$source_dir"
+  fi
+
+  ln -sfn -- "$vim_binary" "$BIN_DIR/vim"
+  if ! "$vim_binary" --version | grep -E '\+clipboard|\+xterm_clipboard' >/dev/null; then
+    echo "WARNING: built Vim is missing +clipboard or +xterm_clipboard." >&2
+  fi
+}
+
+install_neovim_42() {
+  local install_dir="$SGOINFRE_DIR/nvim"
+  local nvim_binary="$install_dir/bin/nvim"
+
+  if [[ -x "$nvim_binary" && -d "$install_dir/share/nvim/runtime" ]]; then
+    echo "42 Neovim already installed, skipping download."
+  else
+    local arch asset
+    arch="$(uname -m)"
+    case "$arch" in
+      x86_64) asset="nvim-linux-x86_64.tar.gz" ;;
+      aarch64|arm64) asset="nvim-linux-arm64.tar.gz" ;;
+      *)
+        echo "Unsupported architecture ($arch) for prebuilt Neovim." >&2
+        return 1
+        ;;
+    esac
+
+    echo "Downloading Neovim (about 15 MB compressed, 50-100 MB installed)."
+    echo "Free space before download:"
+    df -h "$SGOINFRE_DIR"
+    local tmp_tar
+    tmp_tar="$(mktemp)"
+    trap 'rm -f -- "$tmp_tar"; trap - RETURN' RETURN
+    curl -fL "https://github.com/neovim/neovim/releases/latest/download/$asset" -o "$tmp_tar"
+
+    rm -rf -- "$install_dir"
+    mkdir -p "$install_dir"
+    tar -xzf "$tmp_tar" -C "$install_dir" --strip-components=1
+  fi
+
+  ln -sfn -- "$nvim_binary" "$BIN_DIR/nvim"
+  echo "Neovim installed in $install_dir (symlinked at $BIN_DIR/nvim)."
+}
+
+install_kitty_42() {
+  if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
+    echo "Skipping Kitty: no X11 or Wayland display is available in this session."
+    return
+  fi
+
+  local install_dir="$SGOINFRE_DIR/kitty"
+  local kitty_binary="$install_dir/kitty.app/bin/kitty"
+  if [[ ! -x "$kitty_binary" ]]; then
+    echo "Installing Kitty with its official binary installer (about 45 MB download; extracted size varies)."
+    echo "Free space before download:"
+    df -h "$SGOINFRE_DIR"
+    curl -fL https://sw.kovidgoyal.net/kitty/installer.sh |
+      sh /dev/stdin dest="$install_dir" launch=n
+  else
+    echo "Kitty already installed, skipping download."
+  fi
+
+  if [[ ! -x "$kitty_binary" ]]; then
+    echo "Kitty installer completed without creating $kitty_binary." >&2
+    return 1
+  fi
+  ln -sfn -- "$kitty_binary" "$BIN_DIR/kitty"
 }
 
 install_oh_my_zsh() {
@@ -179,8 +323,15 @@ install_nerd_font() {
   fi
 }
 
+detect_environment
 install_system_packages
+if ((IS_42)); then
+  install_vim_42
+fi
 install_neovim
+if ((IS_42)); then
+  install_kitty_42
+fi
 install_oh_my_zsh
 install_powerlevel10k
 install_nerd_font
@@ -195,6 +346,22 @@ if command -v ghostty >/dev/null 2>&1 || [[ -d "$HOME/.config/ghostty" ]]; then
   link "$DOTFILES_DIR/ghostty" "$HOME/.config/ghostty"
 else
   echo "Ghostty is not installed; leaving its configuration unlinked."
+fi
+
+if command -v kitty >/dev/null 2>&1 || [[ -x "$BIN_DIR/kitty" || -d "$HOME/.config/kitty" ]]; then
+  echo "Linking Kitty configuration..."
+  if [[ -d "$HOME/.config/kitty" && ! -L "$HOME/.config/kitty" ]]; then
+    kitty_backup="$HOME/.config/kitty.backup"
+    if [[ -e "$kitty_backup" || -L "$kitty_backup" ]]; then
+      echo "Cannot preserve existing Kitty configuration; $kitty_backup already exists." >&2
+      exit 1
+    fi
+    echo "Preserving existing Kitty configuration at $kitty_backup."
+    mv -- "$HOME/.config/kitty" "$kitty_backup"
+  fi
+  link "$DOTFILES_DIR/kitty" "$HOME/.config/kitty"
+else
+  echo "Kitty is not installed; leaving its configuration unlinked."
 fi
 
 echo "Dotfiles setup complete."

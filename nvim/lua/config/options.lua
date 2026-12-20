@@ -1,7 +1,7 @@
 -- Global editor defaults.
 vim.g.mapleader = " "
 vim.opt.number = true
-vim.opt.relativenumber = false
+vim.opt.relativenumber = true
 vim.opt.termguicolors = true
 vim.opt.cursorline = true
 vim.opt.signcolumn = "yes"

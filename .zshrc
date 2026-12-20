@@ -1,13 +1,46 @@
 # Keep Powerlevel10k's instant prompt near the top of the file.
 
-# Put large temporary/cache directories on the external storage used by 42.
-if [[ -d "/goinfre/$USER" ]]; then
-  export XDG_CACHE_HOME="/goinfre/$USER/.cache"
-  export TMPDIR="/goinfre/$USER/tmp"
-  export UV_PROJECT_ENVIRONMENT="/goinfre/$USER/venv-callme"
+# Keep the 42 cache path available before exporting it. Avoid TMPDIR on school
+# machines because goinfre is local to each machine and may be reset.
+if [[ -d /sgoinfre ]]; then
+  unset TMPDIR TMP TEMP
+  if [[ -d "/goinfre/$USER" ]]; then
+    mkdir -p "/goinfre/$USER/.cache"
+    export XDG_CACHE_HOME="/goinfre/$USER/.cache"
+    mkdir -p "/goinfre/$USER/venv-callme"
+    export UV_PROJECT_ENVIRONMENT="/goinfre/$USER/venv-callme"
+  else
+    mkdir -p "$HOME/.cache"
+    export XDG_CACHE_HOME="$HOME/.cache"
+  fi
 else
+  mkdir -p "$HOME/.cache"
   export XDG_CACHE_HOME="$HOME/.cache"
-  export TMPDIR="/tmp"
+  if [[ -d "/goinfre/$USER" ]]; then
+    mkdir -p "/goinfre/$USER/venv-callme"
+    export UV_PROJECT_ENVIRONMENT="/goinfre/$USER/venv-callme"
+  fi
+  if [[ -d /tmp ]]; then
+    export TMPDIR="/tmp"
+  else
+    unset TMPDIR
+  fi
+fi
+
+# Keep Neovim's regenerable data local to each 42 machine, not in home or
+# shared sgoinfre. The wrapper scopes these XDG paths to Neovim only.
+if [[ -d /sgoinfre && -d "/goinfre/$USER" ]]; then
+  mkdir -p "/goinfre/$USER/nvim-data" "/goinfre/$USER/nvim-state" "/goinfre/$USER/nvim-cache"
+  nvim() {
+    if [[ -x "$HOME/.local/bin/nvim" ]]; then
+      XDG_DATA_HOME="/goinfre/$USER/nvim-data" \
+        XDG_STATE_HOME="/goinfre/$USER/nvim-state" \
+        XDG_CACHE_HOME="/goinfre/$USER/nvim-cache" \
+        "$HOME/.local/bin/nvim" "$@"
+    else
+      command nvim "$@"
+    fi
+  }
 fi
 
 export UV_CACHE_DIR="$XDG_CACHE_HOME/uv"
@@ -32,7 +65,10 @@ export VISUAL="nvim"
 
 # Update the dotfiles and restart the shell in one command.
 alias setup="cd ~/dotfiles && git pull && ./install.sh && exec zsh"
+
+# Aliases
 alias whatsapp='snap run whatsapp-linux-app'
+alias gdb="gdb --tui"
 
 # Load the prompt theme configuration when it exists.
 [[ -f ~/.p10k.zsh ]] && source ~/.p10k.zsh
