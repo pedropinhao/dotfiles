@@ -1,0 +1,11 @@
+new_tab dev
+layout splits
+
+# left: neovim
+launch nvim
+focus
+
+
+# right: side-by-side split, then split that new window top/bottom
+launch --location=vsplit
+launch --location=hsplit

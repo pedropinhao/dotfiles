@@ -69,6 +69,7 @@ alias setup="cd ~/dotfiles && git pull && ./install.sh && exec zsh"
 # Aliases
 alias whatsapp='snap run whatsapp-linux-app'
 alias gdb="gdb --tui"
+alias dev_session='kitty --detach --session $HOME/dotfiles/kitty/dev.session'
 
 # Load the prompt theme configuration when it exists.
 [[ -f ~/.p10k.zsh ]] && source ~/.p10k.zsh
