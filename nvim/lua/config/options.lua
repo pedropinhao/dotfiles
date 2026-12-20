@@ -4,6 +4,7 @@ vim.opt.number = true
 vim.opt.relativenumber = true
 vim.opt.termguicolors = true
 vim.opt.cursorline = true
+vim.opt.guicursor = "a:block"
 vim.opt.signcolumn = "yes"
 
 -- Match the repository's four-column, tab-based indentation style.
